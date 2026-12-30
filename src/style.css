@@ -244,12 +244,21 @@ body.fever #play::after {
   right: 10px;
   bottom: calc(10px + var(--safe-b));
   display: flex;
+  flex-direction: column;
   gap: 8px;
   align-items: stretch;
 }
-.weapons { display: flex; gap: 6px; flex: 1; }
+.weapons {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
 .wp {
-  flex: 1;
+  flex: 0 0 auto;
+  min-width: 72px;
   min-height: 52px;
   border: 0;
   border-radius: 14px;
@@ -257,12 +266,18 @@ body.fever #play::after {
   color: var(--ink);
   font-weight: 800;
   white-space: nowrap;
-  font-size: 14px;
-  padding: 0 6px;
+  font-size: 13px;
+  padding: 0 10px;
 }
 .wp.on { outline: 2px solid var(--gold); background: #2c3566; }
+.wp.cool { opacity: 0.55; }
+.nick-tabs { display: flex; gap: 8px; margin-bottom: 8px; }
+.nick-tabs .btn { flex: 1; }
+.nick-tabs .btn.on { outline: 2px solid var(--gold); }
+.picker-card { flex-wrap: wrap; }
 .det {
   min-width: 92px;
+  min-height: 48px;
   border: 0;
   border-radius: 14px;
   background: var(--brick);
@@ -272,7 +287,7 @@ body.fever #play::after {
 .play-attrib {
   position: absolute;
   right: 10px;
-  bottom: calc(70px + var(--safe-b));
+  bottom: calc(128px + var(--safe-b));
   color: #1d2a18;
   font-size: 11px;
   background: rgba(255,255,255,0.7);

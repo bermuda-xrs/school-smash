@@ -7,13 +7,13 @@ import {
   destructionPercent,
   isFever,
   MAX_CHARGES,
-  nextReadyAt,
   registerHit,
   scoreFor,
   type ScoreState,
 } from "./rules";
+import { weaponById, type Weapon } from "./weapons";
 
-export type Weapon = "fist" | "dynamite" | "meteor";
+export type { Weapon };
 
 export type GameHud = {
   score: number;
@@ -36,12 +36,6 @@ type Debris = {
 
 type Charge = { x: number; z: number; mesh: THREE.Mesh };
 
-const WEAPON_RADIUS: Record<Weapon, number> = {
-  fist: 13,
-  dynamite: 0,
-  meteor: 20,
-};
-
 export class SmashGame {
   readonly canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
@@ -56,11 +50,11 @@ export class SmashGame {
   private debris: Debris[] = [];
   private debrisPool: THREE.Mesh[] = [];
   private audio: GameAudio;
-  private weapon: Weapon = "fist";
+  private weapon: Weapon = "ball";
   private score = 0;
   private destroyed = 0;
   private scoring: ScoreState = createScoreState();
-  private readyAt = 0;
+  private coolUntil: Partial<Record<Weapon, number>> = {};
   private shake = 0;
   private yaw = 0.7;
   private pitch = 0.72;
@@ -131,19 +125,25 @@ export class SmashGame {
   }
 
   detonate(): boolean {
-    const now = this.clock;
-    const fever = isFever(this.scoring, now);
-    if (!canDetonate(now, this.readyAt, fever, this.charges.length)) return false;
+    if (!canDetonate(this.charges.length)) return false;
     const pts = this.charges.splice(0, this.charges.length);
-    for (const c of pts) {
-      this.scene.remove(c.mesh);
-      this.smashAt(c.x, c.z, 16, 1.6);
-    }
-    this.readyAt = nextReadyAt(now, fever);
-    this.audio.boom();
+    const spec = weaponById("dyna")!;
+    pts.forEach((c, i) => {
+      window.setTimeout(() => {
+        if (!this.running) return;
+        this.scene.remove(c.mesh);
+        this.smashAt(c.x, c.z, spec.radius, spec.power);
+        if (i === pts.length - 1) this.audio.boom();
+      }, 50 + i * 140);
+    });
     this.shake = Math.max(this.shake, 0.7);
     this.emit();
     return true;
+  }
+
+  coolLeft(id: Weapon = this.weapon): number {
+    if (isFever(this.scoring, this.clock)) return 0;
+    return Math.max(0, (this.coolUntil[id] ?? 0) - this.clock);
   }
 
   resize(): void {
@@ -163,7 +163,7 @@ export class SmashGame {
       combo: this.scoring.combo,
       fever,
       feverLeft: Math.max(0, this.scoring.feverUntil - this.clock),
-      cooldown: fever ? 0 : Math.max(0, this.readyAt - this.clock),
+      cooldown: this.coolLeft(),
       weapon: this.weapon,
     };
   }
@@ -351,13 +351,25 @@ export class SmashGame {
     if (!aimed) return;
     const x = aimed.x;
     const z = aimed.z;
-    if (this.weapon === "dynamite") {
+    const spec = weaponById(this.weapon);
+    if (!spec) return;
+    if (this.coolLeft(spec.id) > 0) return;
+    if (spec.plants) {
       this.plant(x, z);
       return;
     }
-    const radius = WEAPON_RADIUS[this.weapon];
-    this.smashAt(x, z, radius, this.weapon === "meteor" ? 1.8 : 1);
-    this.audio.hit(this.weapon === "meteor" ? 1.6 : 1);
+    if (spec.cooldown > 0 && !isFever(this.scoring, this.clock)) {
+      this.coolUntil[spec.id] = this.clock + spec.cooldown;
+    }
+    this.smashAt(x, z, spec.radius, spec.power);
+    if (spec.bounceRadius) this.smashAt(x, z, spec.bounceRadius, spec.power * 0.75, false);
+    if (spec.bursts) {
+      for (let i = 0; i < spec.bursts; i++) {
+        const angle = (i / spec.bursts) * Math.PI * 2;
+        this.smashAt(x + Math.cos(angle) * 8, z + Math.sin(angle) * 8, 6.4, 1, false);
+      }
+    }
+    this.audio.hit(spec.power);
   }
 
   private aimPoint(x: number, z: number): { x: number; z: number } | null {
@@ -388,7 +400,7 @@ export class SmashGame {
     this.emit();
   }
 
-  private smashAt(x: number, z: number, radius: number, power: number): void {
+  private smashAt(x: number, z: number, radius: number, power: number, combo = true): void {
     const now = this.clock;
     const beforeFever = isFever(this.scoring, now);
     let n = 0;
@@ -406,10 +418,13 @@ export class SmashGame {
     });
     if (!n) return;
     this.destroyed += n;
-    this.scoring = registerHit(this.scoring, now);
+    if (combo) this.scoring = registerHit(this.scoring, now);
     this.score += scoreFor(n, this.scoring, now);
     this.shake = Math.max(this.shake, 0.18 * power);
-    if (!beforeFever && isFever(this.scoring, now)) this.audio.fever();
+    if (!beforeFever && isFever(this.scoring, now)) {
+      this.coolUntil = {};
+      this.audio.fever();
+    }
     this.emit();
   }
 

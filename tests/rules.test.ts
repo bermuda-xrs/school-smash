@@ -4,7 +4,6 @@ import {
   createScoreState,
   destructionPercent,
   isFever,
-  nextReadyAt,
   registerHit,
   scoreFor,
   validNickname,
@@ -28,12 +27,9 @@ describe("score rules", () => {
     expect(state.combo).toBe(1);
   });
 
-  it("blocks detonation during cooldown unless fever is on", () => {
-    expect(canDetonate(1, 4, false, 2)).toBe(false);
-    expect(canDetonate(1, 4, true, 2)).toBe(true);
-    expect(canDetonate(1, 0, false, 0)).toBe(false);
-    expect(nextReadyAt(10, false)).toBeGreaterThan(10);
-    expect(nextReadyAt(10, true)).toBe(10);
+  it("lets detonation happen whenever a charge is stuck", () => {
+    expect(canDetonate(2)).toBe(true);
+    expect(canDetonate(0)).toBe(false);
   });
 
   it("reports destruction percent", () => {

@@ -1,9 +1,12 @@
 import type { Map as LeafletMap, Marker as LeafletMarker } from "leaflet";
 import { FEATURED_SCHOOL } from "./data/featured";
+import { searchListedSchools, type ListedSchool } from "./data/schools";
 import { GameAudio } from "./game/audio";
 import type { GameHud, SmashGame, Weapon } from "./game/Game";
 import { validNickname } from "./game/rules";
-import { loadNickname, loadRanks, saveNickname, saveRank } from "./rank/store";
+import { WEAPONS } from "./game/weapons";
+import { clearSession, currentNick, hasAccount, loginAccount, registerAccount, validPin } from "./rank/account";
+import { loadRanks, saveRank } from "./rank/store";
 import type { SchoolPick } from "./types";
 
 type Screen = "start" | "nick" | "picker" | "play" | "rank" | "result";
@@ -13,7 +16,12 @@ export function mountApp(root: HTMLElement): void {
   const audio = new GameAudio();
   const $ = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
 
-  let nick = loadNickname();
+  let nick = currentNick();
+  if (nick && !hasAccount(nick)) {
+    clearSession();
+    nick = "";
+  }
+  let nickTab: "new" | "login" = "new";
   let school: SchoolPick | null = null;
   let game: SmashGame | null = null;
   let map: LeafletMap | null = null;
@@ -21,7 +29,7 @@ export function mountApp(root: HTMLElement): void {
   let leaflet: typeof import("leaflet") | null = null;
   let mapReady: Promise<void> | null = null;
   let lastHud: GameHud | null = null;
-  let weapon: Weapon = "fist";
+  let weapon: Weapon = "ball";
 
   const show = (name: Screen) => {
     root.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.id === name));
@@ -39,38 +47,29 @@ export function mountApp(root: HTMLElement): void {
   $("btnStart").onclick = () => {
     audio.unlock();
     audio.ui();
-    if (nick) {
-      $("nickCurName").textContent = nick;
-      $("nickCur").hidden = false;
-      $("nickForm").hidden = true;
-    } else {
-      $("nickCur").hidden = true;
-      $("nickForm").hidden = false;
-    }
-    show("nick");
+    if (nick) show("picker");
+    else show("nick");
   };
   $("btnRank").onclick = () => show("rank");
   $("rankBack").onclick = () => show("start");
-  $("nickKeep").onclick = () => show("picker");
-  $("nickOther").onclick = () => {
-    $("nickCur").hidden = true;
-    $("nickForm").hidden = false;
-    $<HTMLInputElement>("nickIn").value = nick;
+  $("rankOut").onclick = () => {
+    clearSession();
+    nick = "";
+    show("nick");
   };
   $("nickBack").onclick = () => show("start");
-  $("nickSave").onclick = () => {
-    const value = $<HTMLInputElement>("nickIn").value;
-    if (!validNickname(value)) {
-      toast("닉네임은 2~10자로 적어 주세요");
-      return;
-    }
-    nick = value.trim();
-    saveNickname(nick);
-    show("picker");
+  $("nickNew").onclick = () => setNickTab("new");
+  $("nickLogin").onclick = () => setNickTab("login");
+  $("nickSave").onclick = () => void saveNick();
+  $("nickOut").onclick = () => {
+    clearSession();
+    nick = "";
+    show("nick");
   };
   $("pickBack").onclick = () => show(nick ? "nick" : "start");
   $("featuredBtn").onclick = () => void chooseSchool(FEATURED_SCHOOL);
   $("searchBtn").onclick = () => void runSearch();
+  $("listBtn").onclick = () => renderListedSchools($<HTMLInputElement>("schoolQ").value);
   $<HTMLInputElement>("schoolQ").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runSearch();
   });
@@ -103,6 +102,70 @@ export function mountApp(root: HTMLElement): void {
     show("start");
   };
   $("resultRank").onclick = () => show("rank");
+
+  function setNickTab(tab: "new" | "login") {
+    nickTab = tab;
+    $("nickNew").classList.toggle("on", tab === "new");
+    $("nickLogin").classList.toggle("on", tab === "login");
+    $("nickSave").textContent = tab === "new" ? "만들기" : "들어가기";
+    $("nickNote").textContent =
+      tab === "new"
+        ? "다른 사람이 쓰는 닉네임은 쓸 수 없어요. 비밀번호는 다음에 들어올 때 써요."
+        : "만들 때 정한 닉네임과 비밀번호를 적어 주세요.";
+  }
+
+  async function saveNick() {
+    const value = $<HTMLInputElement>("nickIn").value;
+    const pin = $<HTMLInputElement>("pinIn").value;
+    if (!validNickname(value)) {
+      toast("닉네임은 2~10자로 적어 주세요");
+      return;
+    }
+    if (!validPin(pin)) {
+      toast("비밀번호는 숫자 4자리예요");
+      return;
+    }
+    try {
+      nick = nickTab === "new" ? await registerAccount(value, pin) : await loginAccount(value, pin);
+      show("picker");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "들어가지 못했어요");
+    }
+  }
+
+  function renderListedSchools(query: string) {
+    const list = $("searchResults");
+    const rows = searchListedSchools(query);
+    list.innerHTML = "";
+    if (!rows.length) {
+      list.innerHTML = `<div class="hint">찾는 학교가 없어요</div>`;
+      return;
+    }
+    for (const row of rows) {
+      const btn = document.createElement("button");
+      btn.className = "school-item";
+      btn.innerHTML = `${escapeHtml(row.name)}<small>${escapeHtml(row.region)}</small>`;
+      btn.onclick = () => void pickListed(row);
+      list.append(btn);
+    }
+  }
+
+  async function pickListed(row: ListedSchool) {
+    toast("학교 위치를 찾는 중이에요");
+    try {
+      const { searchSchools } = await import("./osm/fetchCampus");
+      const found = await searchSchools(`${row.name} ${row.region}`);
+      const match = found.find((s) => s.name.includes(row.name.replace(/고등학교$/, ""))) ?? found[0];
+      if (match) {
+        void chooseSchool({ ...match, name: row.name, region: row.region });
+        return;
+      }
+    } catch {
+      // fall through to the featured snapshot only for the demo school
+    }
+    if (row.name === FEATURED_SCHOOL.name) void chooseSchool(FEATURED_SCHOOL);
+    else toast("이 학교 위치를 찾지 못했어요. 지도에서 골라 주세요");
+  }
 
   function syncWeapons() {
     root.querySelectorAll<HTMLButtonElement>("[data-weapon]").forEach((btn) => {
@@ -258,7 +321,7 @@ export function mountApp(root: HTMLElement): void {
           ? "지도에 건물이 없어 같은 생성기로 캠퍼스를 지었어요"
           : "OpenStreetMap 건물 윤곽으로 지었어요";
       const canvas = $<HTMLCanvasElement>("game");
-      weapon = "fist";
+      weapon = "ball";
       syncWeapons();
       game = new SmashGame(canvas, campus, audio, renderHud);
       game.start();
@@ -284,8 +347,10 @@ export function mountApp(root: HTMLElement): void {
     document.body.classList.toggle("fever", hud.fever);
     $("saveBtn").toggleAttribute("disabled", hud.score <= 0);
     const det = $<HTMLButtonElement>("detBtn");
-    det.disabled = hud.charges <= 0 || hud.cooldown > 0;
-    det.textContent = hud.cooldown > 0 ? `기폭 ${hud.cooldown.toFixed(1)}초` : `기폭 ${hud.charges}개`;
+    det.disabled = hud.charges <= 0;
+    det.textContent = `기폭 ${hud.charges}개`;
+    const selected = root.querySelector<HTMLButtonElement>(`[data-weapon="${hud.weapon}"]`);
+    if (selected) selected.classList.toggle("cool", hud.cooldown > 0);
   }
 
   function finishRun(save: boolean) {
@@ -333,9 +398,11 @@ export function mountApp(root: HTMLElement): void {
       .join("");
   }
 
-  show("start");
-  drawPixelSchool($<HTMLCanvasElement>("pixelSchool"));
-}
+    setNickTab("new");
+    renderListedSchools("");
+    show("start");
+    drawPixelSchool($<HTMLCanvasElement>("pixelSchool"));
+  }
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
@@ -382,21 +449,18 @@ function template(): string {
   <section class="screen" id="nick">
     <div class="panel">
       <h2>닉네임 정하기</h2>
-      <div id="nickCur" hidden>
-        <p class="hint">지금 닉네임은 <b id="nickCurName"></b>이에요</p>
-        <div class="stack">
-          <button class="btn pri" id="nickKeep">이 닉네임으로 계속</button>
-          <button class="btn" id="nickOther">다른 닉네임으로</button>
-        </div>
+      <div class="nick-tabs">
+        <button class="btn on" id="nickNew">처음이에요</button>
+        <button class="btn" id="nickLogin">이미 있어요</button>
       </div>
-      <div id="nickForm">
-        <p class="hint">랭킹에 남을 이름을 적어 주세요. 2~10자.</p>
-        <input class="field" id="nickIn" maxlength="10" placeholder="2~10자" autocomplete="off" />
-        <div class="stack">
-          <button class="btn pri" id="nickSave">이 닉네임으로 계속</button>
-          <button class="btn ghost" id="nickBack">뒤로</button>
-        </div>
+      <p class="hint" id="nickNote">다른 사람이 쓰는 닉네임은 쓸 수 없어요. 비밀번호는 다음에 들어올 때 써요.</p>
+      <input class="field" id="nickIn" maxlength="10" placeholder="2~10자" autocomplete="off" />
+      <input class="field" id="pinIn" type="password" inputmode="numeric" maxlength="4" placeholder="숫자 4자리" autocomplete="off" />
+      <div class="stack">
+        <button class="btn pri" id="nickSave">만들기</button>
+        <button class="btn ghost" id="nickBack">뒤로</button>
       </div>
+      <button class="btn ghost" id="nickOut">로그아웃</button>
     </div>
   </section>
 
@@ -406,7 +470,8 @@ function template(): string {
       <div class="picker-card">
         <button class="btn ghost" id="pickBack">뒤로</button>
         <input class="field" id="schoolQ" placeholder="학교 이름 찾기" />
-        <button class="btn pri" id="searchBtn">찾기</button>
+        <button class="btn pri" id="searchBtn">지도 찾기</button>
+        <button class="btn" id="listBtn">목록</button>
       </div>
       <div class="featured">
         <div><b>추천</b> 민족사관고등학교<br /><small>강원 횡성군 · v1 데모</small></div>
@@ -444,9 +509,7 @@ function template(): string {
     <div class="fever-banner" id="feverBanner"><b>피버 타임!</b> 대기 시간 없이, 점수 2배 <span id="feverLeft"></span></div>
     <div class="dock">
       <div class="weapons">
-        <button class="wp on" data-weapon="fist">주먹</button>
-        <button class="wp" data-weapon="dynamite">다이너마이트</button>
-        <button class="wp" data-weapon="meteor">운석</button>
+        ${WEAPONS.map((w, i) => `<button class="wp${i === 0 ? " on" : ""}" data-weapon="${w.id}">${w.name}</button>`).join("")}
       </div>
       <button class="det" id="detBtn">기폭 0개</button>
     </div>
@@ -474,6 +537,7 @@ function template(): string {
       <p class="hint">이 기기에만 저장되는 기록이에요.</p>
       <div class="rank-list" id="rankList"></div>
       <button class="btn pri" id="rankBack">뒤로</button>
+      <button class="btn ghost" id="rankOut">로그아웃</button>
     </div>
   </section>
 
