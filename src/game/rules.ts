@@ -1,8 +1,8 @@
 export const COMBO_WINDOW = 3;
 export const FEVER_AT = 8;
 export const FEVER_LEN = 10;
-export const DETONATE_COOLDOWN = 4.5;
-export const MAX_CHARGES = 16;
+export const MAX_CHARGES = 30;
+export const SCORE_PER_VOXEL = 10;
 
 export type ScoreState = {
   combo: number;
@@ -33,7 +33,7 @@ export function comboMultiplier(combo: number): number {
 
 export function scoreFor(destroyed: number, state: ScoreState, now: number): number {
   const fever = isFever(state, now) ? 2 : 1;
-  return Math.round(destroyed * 12 * comboMultiplier(state.combo) * fever);
+  return Math.round(destroyed * SCORE_PER_VOXEL * comboMultiplier(state.combo) * fever);
 }
 
 export function destructionPercent(destroyed: number, total: number): number {
@@ -41,12 +41,8 @@ export function destructionPercent(destroyed: number, total: number): number {
   return Math.min(100, Math.round((destroyed / total) * 1000) / 10);
 }
 
-export function canDetonate(now: number, readyAt: number, fever: boolean, charges: number): boolean {
-  return charges > 0 && (fever || now >= readyAt);
-}
-
-export function nextReadyAt(now: number, fever: boolean): number {
-  return fever ? now : now + DETONATE_COOLDOWN;
+export function canDetonate(charges: number): boolean {
+  return charges > 0;
 }
 
 export function validNickname(nick: string): boolean {
