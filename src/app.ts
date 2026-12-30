@@ -1,10 +1,8 @@
-import L from "leaflet";
+import type { Map as LeafletMap, Marker as LeafletMarker } from "leaflet";
 import { FEATURED_SCHOOL } from "./data/featured";
-import { generateCampus } from "./gen/campus";
 import { GameAudio } from "./game/audio";
-import { SmashGame, type GameHud, type Weapon } from "./game/Game";
+import type { GameHud, SmashGame, Weapon } from "./game/Game";
 import { validNickname } from "./game/rules";
-import { loadCampus, searchSchools } from "./osm/fetchCampus";
 import { loadNickname, loadRanks, saveNickname, saveRank } from "./rank/store";
 import type { SchoolPick } from "./types";
 
@@ -18,14 +16,16 @@ export function mountApp(root: HTMLElement): void {
   let nick = loadNickname();
   let school: SchoolPick | null = null;
   let game: SmashGame | null = null;
-  let map: L.Map | null = null;
-  let marker: L.Marker | null = null;
+  let map: LeafletMap | null = null;
+  let marker: LeafletMarker | null = null;
+  let leaflet: typeof import("leaflet") | null = null;
+  let mapReady: Promise<void> | null = null;
   let lastHud: GameHud | null = null;
   let weapon: Weapon = "fist";
 
   const show = (name: Screen) => {
     root.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.id === name));
-    if (name === "picker") ensureMap();
+    if (name === "picker") void ensureMap();
     if (name === "rank") renderRanks();
   };
 
@@ -69,7 +69,7 @@ export function mountApp(root: HTMLElement): void {
     show("picker");
   };
   $("pickBack").onclick = () => show(nick ? "nick" : "start");
-  $("featuredBtn").onclick = () => chooseSchool(FEATURED_SCHOOL);
+  $("featuredBtn").onclick = () => void chooseSchool(FEATURED_SCHOOL);
   $("searchBtn").onclick = () => void runSearch();
   $<HTMLInputElement>("schoolQ").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runSearch();
@@ -110,30 +110,48 @@ export function mountApp(root: HTMLElement): void {
     });
   }
 
-  function ensureMap() {
+  async function loadLeaflet() {
+    if (leaflet) return leaflet;
+    const [mod] = await Promise.all([import("leaflet"), import("leaflet/dist/leaflet.css")]);
+    leaflet = mod;
+    return mod;
+  }
+
+  async function ensureMap() {
     if (map) {
       map.invalidateSize();
       return;
     }
-    map = L.map("map", { zoomControl: false }).setView([36.4, 127.9], 7);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 기여자',
-    }).addTo(map);
-    map.on("click", (e: L.LeafletMouseEvent) => {
-      void pickNear(e.latlng.lat, e.latlng.lng);
-    });
-    chooseSchool(FEATURED_SCHOOL);
-    window.setTimeout(() => map?.invalidateSize(), 50);
+    if (!mapReady) {
+      mapReady = (async () => {
+        const L = await loadLeaflet();
+        const nextMap = L.map("map", { zoomControl: false }).setView([36.4, 127.9], 7);
+        map = nextMap;
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 기여자',
+        }).addTo(nextMap);
+        nextMap.on("click", (e) => {
+          void pickNear(e.latlng.lat, e.latlng.lng);
+        });
+        paintSchool(school ?? FEATURED_SCHOOL);
+        window.setTimeout(() => nextMap.invalidateSize(), 50);
+      })();
+    }
+    await mapReady;
+    const readyMap = map as LeafletMap | null;
+    readyMap?.invalidateSize();
   }
 
-  function chooseSchool(next: SchoolPick) {
+  function paintSchool(next: SchoolPick) {
     school = next;
     $("pickedName").textContent = next.name;
     $("pickedRegion").textContent = next.region || "선택한 학교";
     $("playSchool").toggleAttribute("disabled", false);
-    if (!map) return;
-    map.setView([next.lat, next.lon], 16);
+    const readyMap = map as LeafletMap | null;
+    if (!readyMap || !leaflet) return;
+    const L = leaflet;
+    readyMap.setView([next.lat, next.lon], 16);
     if (marker) marker.remove();
     marker = L.marker([next.lat, next.lon], {
       icon: L.divIcon({
@@ -143,9 +161,15 @@ export function mountApp(root: HTMLElement): void {
         iconAnchor: [9, 9],
       }),
     })
-      .addTo(map)
+      .addTo(readyMap)
       .bindPopup(next.name)
       .openPopup();
+  }
+
+  async function chooseSchool(next: SchoolPick) {
+    paintSchool(next);
+    if (!map) await ensureMap();
+    paintSchool(next);
   }
 
   async function runSearch() {
@@ -156,10 +180,11 @@ export function mountApp(root: HTMLElement): void {
       return;
     }
     if (q.includes("민족") || q.includes("사관")) {
-      chooseSchool(FEATURED_SCHOOL);
+      void chooseSchool(FEATURED_SCHOOL);
     }
     list.innerHTML = `<div class="hint">찾는 중이에요</div>`;
     try {
+      const { searchSchools } = await import("./osm/fetchCampus");
       const found = await searchSchools(q);
       const rows = q.includes("민족사관")
         ? [FEATURED_SCHOOL, ...found.filter((s) => !/민족사관|Minjok Leadership/i.test(s.name))]
@@ -173,10 +198,10 @@ export function mountApp(root: HTMLElement): void {
         const btn = document.createElement("button");
         btn.className = "school-item";
         btn.innerHTML = `${escapeHtml(row.name)}<small>${escapeHtml(row.region)}</small>`;
-        btn.onclick = () => chooseSchool(row);
+        btn.onclick = () => void chooseSchool(row);
         list.append(btn);
       }
-      chooseSchool(rows[0]);
+      void chooseSchool(rows[0]);
     } catch {
       list.innerHTML = `<div class="hint">검색이 잠시 안 돼요. 민족사관고등학교는 바로 고를 수 있어요.</div>`;
     }
@@ -190,7 +215,7 @@ export function mountApp(root: HTMLElement): void {
       const res = await fetch(url);
       const row = (await res.json()) as { name?: string; display_name?: string; lat: string; lon: string; boundingbox?: string[]; osm_type?: string; osm_id?: number };
       const name = row.name || row.display_name?.split(",")[0] || "이 위치";
-      chooseSchool({
+      void chooseSchool({
         id: `${row.osm_type ?? "pin"}-${row.osm_id ?? `${lat},${lon}`}`,
         name,
         region: row.display_name ?? "",
@@ -201,7 +226,7 @@ export function mountApp(root: HTMLElement): void {
           : [lat - 0.002, lon - 0.002, lat + 0.002, lon + 0.002],
       });
     } catch {
-      chooseSchool({
+      void chooseSchool({
         id: `pin-${lat.toFixed(5)},${lon.toFixed(5)}`,
         name: "지도에서 고른 곳",
         region: "주변 건물로 학교를 지어요",
@@ -219,6 +244,11 @@ export function mountApp(root: HTMLElement): void {
     show("play");
     stopGame();
     try {
+      const [{ loadCampus }, { generateCampus }, { SmashGame }] = await Promise.all([
+        import("./osm/fetchCampus"),
+        import("./gen/campus"),
+        import("./game/Game"),
+      ]);
       const campusData = await loadCampus(next);
       const campus = generateCampus(campusData);
       if (!campus.voxels.length) throw new Error("empty");

@@ -9,4 +9,19 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4173,
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "three",
+              test: /node_modules[\\/]three/,
+              maxSize: 400_000,
+            },
+          ],
+        },
+      },
+    },
+  },
 });
